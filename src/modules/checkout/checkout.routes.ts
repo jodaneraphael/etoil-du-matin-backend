@@ -4,7 +4,9 @@ import { checkoutLimiter } from "../../middleware/security.js";
 import { asyncHandler, requireAuthContext, validateRequest } from "../../middleware/validate.js";
 import { logger } from "../../lib/logger.js";
 import { createAddress } from "../auth/auth.service.js";
-import { checkoutSchema, quoteSchema } from "../schemas.js";
+import { z } from "zod";
+import { checkoutSchema, emailSchema, orderNumberSchema, quoteSchema } from "../schemas.js";
+import { capturePaypalPayment, startPaypalPayment } from "../payments/paypal.service.js";
 import * as checkout from "./checkout.service.js";
 
 /**
@@ -15,6 +17,33 @@ import * as checkout from "./checkout.service.js";
  * branches that genuinely need a user id.
  */
 export const checkoutRouter = Router();
+
+/**
+ * PayPal / Venmo: pay an order that `POST /api/checkout` already created.
+ * The order's email is required as proof of ownership (see paypal.service).
+ */
+const paypalStartSchema = z.object({ orderNumber: orderNumberSchema, email: emailSchema }).strict();
+const paypalCaptureSchema = z
+  .object({ orderNumber: orderNumberSchema, email: emailSchema, paypalOrderId: z.string().trim().min(5).max(64) })
+  .strict();
+
+checkoutRouter.post(
+  "/paypal/start",
+  checkoutLimiter,
+  validateRequest({ body: paypalStartSchema }),
+  asyncHandler(async (req, res) => {
+    res.json(await startPaypalPayment(req.body.orderNumber, req.body.email));
+  }),
+);
+
+checkoutRouter.post(
+  "/paypal/capture",
+  checkoutLimiter,
+  validateRequest({ body: paypalCaptureSchema }),
+  asyncHandler(async (req, res) => {
+    res.json(await capturePaypalPayment(req.body.orderNumber, req.body.email, req.body.paypalOrderId));
+  }),
+);
 
 /**
  * Price a basket.

@@ -12,13 +12,14 @@ import {
   type OrderStatus,
 } from "../../db/schema.js";
 import { sendShippingUpdate } from "../../lib/email.js";
-import { notFound, paymentFailed } from "../../lib/errors.js";
+import { AppError, notFound, paymentFailed } from "../../lib/errors.js";
 import { safeEqual, sha256 } from "../../lib/ids.js";
 import { logger } from "../../lib/logger.js";
 import { formatMoney } from "../../lib/money.js";
 import { stripe, toPaymentError } from "../../lib/stripe.js";
 import { markRefunded } from "../payments/webhook.service.js";
 import { forwardFulfillment } from "./forward.service.js";
+import { refundPaypalOrder } from "../payments/paypal.service.js";
 
 /**
  * Order reads and admin mutations.
@@ -77,6 +78,8 @@ export interface OrderView {
     formattedTotal: string;
   };
   payment: {
+    /** How the order was paid: card (Stripe) or PayPal (incl. Venmo). */
+    method: "card" | "paypal";
     status: string;
     cardBrand: string | null;
     cardLast4: string | null;
@@ -145,8 +148,19 @@ const toOrderView = (
     refundedCents: order.refundedCents,
     formattedTotal: formatMoney(order.totalCents, order.currency),
   },
-  payment: payment
+  payment:
+    order.paymentProvider === "paypal"
+      ? {
+          method: "paypal" as const,
+          status:
+            order.status === "refunded" || order.status === "partially_refunded" ? order.status : "succeeded",
+          cardBrand: null,
+          cardLast4: null,
+          failureMessage: null,
+        }
+      : payment
     ? {
+        method: "card" as const,
         status: payment.status,
         cardBrand: payment.cardBrand,
         cardLast4: payment.cardLast4,
@@ -440,11 +454,16 @@ export const updateFulfillment = async (
   }
 
   const [existing] = await db
-    .select({ id: orderFulfillments.id })
+    .select({ id: orderFulfillments.id, orderStatus: orders.status })
     .from(orderFulfillments)
+    .innerJoin(orders, eq(orderFulfillments.orderId, orders.id))
     .where(eq(orderFulfillments.id, fulfillmentId))
     .limit(1);
   if (!existing) throw notFound("Fulfillment not found.");
+  // Never forward or ship an order that has not been paid (or was fully refunded).
+  if (status !== "pending" && !SHIPPABLE_ORDER_STATUSES.includes(existing.orderStatus as (typeof SHIPPABLE_ORDER_STATUSES)[number])) {
+    throw new AppError(409, "conflict", `This order is ${existing.orderStatus.replace(/_/g, " ")}; only paid orders can be forwarded or shipped.`);
+  }
 
   await db
     .update(orderFulfillments)
@@ -576,6 +595,20 @@ export const refundOrder = async (
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
   if (!order) throw notFound("Order not found.");
 
+  // PayPal / Venmo orders are refunded through PayPal, not Stripe.
+  if (order.paymentProvider === "paypal") {
+    const remainingPaypal = order.totalCents - order.refundedCents;
+    if (amountCents <= 0) throw paymentFailed("Refund amount must be positive.");
+    if (amountCents > remainingPaypal) {
+      throw paymentFailed(`Only ${formatMoney(remainingPaypal, order.currency)} remains refundable.`);
+    }
+    return refundPaypalOrder(
+      order,
+      amountCents,
+      idempotencyKey ? `${orderId}:refund:${idempotencyKey}` : `${orderId}:refund:${order.refundedCents + amountCents}`,
+    );
+  }
+
   const [payment] = await db.select().from(payments).where(eq(payments.orderId, orderId)).limit(1);
   if (!payment) throw notFound("This order has no payment to refund.");
   // `partially_refunded` is refundable: a second, smaller refund against the same
@@ -645,6 +678,9 @@ export const refundOrder = async (
  * The aggregate is computed in SQL so the page is a single query rather than a
  * scan of every fulfillment row.
  */
+/** Order states in which goods may be sent to the customer. */
+const SHIPPABLE_ORDER_STATUSES = ["paid", "partially_refunded"] as const;
+
 export const listFulfillmentQueue = async (status?: FulfillmentStatus, limit = 100) => {
   const rows = await db
     .select({
@@ -656,7 +692,16 @@ export const listFulfillmentQueue = async (status?: FulfillmentStatus, limit = 1
     .from(orderFulfillments)
     .innerJoin(orders, eq(orderFulfillments.orderId, orders.id))
     .leftJoin(suppliers, eq(orderFulfillments.supplierId, suppliers.id))
-    .where(status ? eq(orderFulfillments.status, status) : undefined)
+    // Only orders that are actually paid belong in the fulfillment queue.
+    // Fulfillment rows are created at checkout, before payment, so without this
+    // the queue listed abandoned and cancelled checkouts — and forwarding one
+    // would have the store pay a supplier for an order nobody paid for.
+    .where(
+      and(
+        inArray(orders.status, [...SHIPPABLE_ORDER_STATUSES]),
+        status ? eq(orderFulfillments.status, status) : undefined,
+      ),
+    )
     .orderBy(desc(orderFulfillments.createdAt))
     .limit(limit);
 

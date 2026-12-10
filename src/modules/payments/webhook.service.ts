@@ -5,7 +5,7 @@ import { orders, payments, webhookEvents } from "../../db/schema.js";
 import { env } from "../../env.js";
 import { newId } from "../../lib/ids.js";
 import { isDuplicateEntry } from "../../lib/errors.js";
-import { sendOrderConfirmation } from "../../lib/email.js";
+import { sendNewOrderAlert, sendOrderConfirmation } from "../../lib/email.js";
 import { logger } from "../../lib/logger.js";
 import { stripe } from "../../lib/stripe.js";
 import { cancelAndReleaseStock } from "../orders/stock.service.js";
@@ -165,7 +165,7 @@ const settleOrder = async (intent: Stripe.PaymentIntent): Promise<void> => {
     // exists only once money has moved.
     await tx
       .update(orders)
-      .set({ status: "paid", placedAt: order.placedAt ?? new Date() })
+      .set({ status: "paid", paymentProvider: "stripe", placedAt: order.placedAt ?? new Date() })
       .where(and(eq(orders.id, orderId), eq(orders.status, "pending_payment")));
 
     return { orderNumber: order.orderNumber, totalCents: order.totalCents, currency: order.currency };
@@ -178,6 +178,10 @@ const settleOrder = async (intent: Stripe.PaymentIntent): Promise<void> => {
    * must never make Stripe retry a payment that has already settled.
    * `intent.receipt_email` is the address the shopper checked out with.
    */
+  void sendNewOrderAlert(settled.orderNumber, settled.totalCents, settled.currency).catch((error) =>
+    logger.error({ err: error, orderId }, "failed to send new-order alert"),
+  );
+
   const to = intent.receipt_email;
   if (to) {
     void sendOrderConfirmation(to, settled.orderNumber, settled.totalCents, settled.currency).catch((error) =>

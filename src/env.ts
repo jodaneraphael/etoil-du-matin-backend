@@ -275,6 +275,14 @@ const schema = z.object({
     .default("usd")
     .refine((v) => /^[a-z]{3}$/.test(v), { message: "STORE_CURRENCY must be a lowercase 3-letter ISO code" }),
 
+  /**
+   * PayPal (also carries Venmo for US buyers). Empty client id/secret = PayPal
+   * and Venmo are hidden at checkout. PAYPAL_ENV picks sandbox or live.
+   */
+  paypalClientId: z.string().default("").transform((v) => v.trim()),
+  paypalClientSecret: z.string().default("").transform((v) => v.trim()),
+  paypalEnvironment: z.enum(["sandbox", "live"]).default("sandbox"),
+
   smtpHost: z.string().optional(),
   smtpPort: intFromEnv("SMTP_PORT", 587, 1, 65535),
   smtpUser: z.string().optional(),
@@ -346,6 +354,10 @@ const ENV_KEYS = {
   stripeWebhookSecret: "STRIPE_WEBHOOK_SECRET",
   stripePublishableKey: "STRIPE_PUBLISHABLE_KEY",
   storeCurrency: "STORE_CURRENCY",
+
+  paypalClientId: "PAYPAL_CLIENT_ID",
+  paypalClientSecret: "PAYPAL_CLIENT_SECRET",
+  paypalEnvironment: "PAYPAL_ENV",
 
   smtpHost: "SMTP_HOST",
   smtpPort: "SMTP_PORT",
@@ -484,6 +496,11 @@ export const env = Object.freeze({
   stripeWebhookSecret: raw.stripeWebhookSecret,
   stripePublishableKey: raw.stripePublishableKey,
   storeCurrency: raw.storeCurrency,
+
+  paypalClientId: raw.paypalClientId,
+  paypalClientSecret: raw.paypalClientSecret,
+  paypalEnvironment: raw.paypalEnvironment,
+  paypalEnabled: Boolean(raw.paypalClientId && raw.paypalClientSecret),
 
   smtpHost: raw.smtpHost,
   smtpPort: raw.smtpPort,

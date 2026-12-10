@@ -90,6 +90,7 @@ export interface AdminProductListItem {
   subcategory: Product["subcategory"];
   unitPriceCents: number;
   compareAtCents: number | null;
+  shippingCents: number;
   badge: Product["badge"];
   imageUrl: string;
   isActive: boolean;
@@ -155,6 +156,7 @@ const toListItem = (p: Product, agg: { variantCount: number; totalStock: number 
   subcategory: p.subcategory,
   unitPriceCents: p.unitPriceCents,
   compareAtCents: p.compareAtCents,
+  shippingCents: p.shippingCents,
   badge: p.badge,
   imageUrl: p.imageUrl,
   isActive: p.isActive,
@@ -364,6 +366,7 @@ export const createProduct = async (input: ProductCreateInput): Promise<AdminPro
         brand: input.brand,
         unitPriceCents: input.unitPriceCents,
         compareAtCents: input.compareAtCents ?? null,
+        shippingCents: input.shippingCents ?? 0,
         imageUrl: input.imageUrl,
         gallery: input.gallery,
         category: input.category,
@@ -418,6 +421,7 @@ export const updateProduct = async (id: string, patch: ProductUpdateInput): Prom
   if (patch.slug !== undefined) set.slug = patch.slug;
   if (patch.unitPriceCents !== undefined) set.unitPriceCents = patch.unitPriceCents;
   if (patch.compareAtCents !== undefined) set.compareAtCents = patch.compareAtCents;
+  if (patch.shippingCents !== undefined) set.shippingCents = patch.shippingCents;
   if (patch.imageUrl !== undefined) set.imageUrl = patch.imageUrl;
   if (patch.gallery !== undefined) set.gallery = patch.gallery;
   if (patch.category !== undefined) set.category = patch.category;

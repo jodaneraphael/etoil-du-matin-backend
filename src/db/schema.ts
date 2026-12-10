@@ -300,6 +300,11 @@ export const products = mysqlTable(
     /** Authoritative price in minor units. Client-sent prices are never used. */
     unitPriceCents: int("unit_price_cents", { unsigned: true }).notNull(),
     compareAtCents: int("compare_at_cents", { unsigned: true }),
+    /**
+     * Shipping fee charged per unit of this product, set by the operator for
+     * each product she lists. 0 means the product ships free.
+     */
+    shippingCents: int("shipping_cents", { unsigned: true }).notNull().default(0),
     imageUrl: varchar("image_url", { length: 2048 }).notNull(),
     gallery: json("gallery").$type<string[]>().notNull(),
     category: mysqlEnum("category", PRODUCT_CATEGORIES).notNull(),
@@ -540,6 +545,15 @@ export const orders = mysqlTable(
     /** Amount already refunded, in minor units. Guards against over-refunding. */
     refundedCents: bigint("refunded_cents", { mode: "number" }).notNull().default(0),
 
+    /**
+     * Which provider took the money. NULL until paid. Card payments go through
+     * the Stripe `payments` row; PayPal/Venmo payments are recorded here, by the
+     * PayPal order and capture ids (needed for refunds).
+     */
+    paymentProvider: mysqlEnum("payment_provider", ["stripe", "paypal"]),
+    paypalOrderId: varchar("paypal_order_id", { length: 64 }),
+    paypalCaptureId: varchar("paypal_capture_id", { length: 64 }),
+
     status: mysqlEnum("status", ORDER_STATUSES).notNull().default("pending_payment"),
     /**
      * Set the moment the stock taken at checkout is handed back, whichever route
@@ -569,6 +583,7 @@ export const orders = mysqlTable(
      * two orders and two charges.
      */
     idempotencyUnique: uniqueIndex("orders_idempotency_unique").on(t.idempotencyKey),
+    paypalOrderUnique: uniqueIndex("orders_paypal_order_unique").on(t.paypalOrderId),
     userIdx: index("orders_user_idx").on(t.userId),
     guestEmailIdx: index("orders_guest_email_idx").on(t.guestEmail),
     statusIdx: index("orders_status_idx").on(t.status),

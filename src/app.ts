@@ -111,6 +111,9 @@ export const createApp = (): Express => {
     res.json({
       currency: env.storeCurrency,
       stripePublishableKey: env.stripePublishableKey,
+      // Public by design (it identifies the merchant to PayPal's buttons).
+      // Empty when PayPal/Venmo are not configured, which hides them.
+      paypalClientId: env.paypalEnabled ? env.paypalClientId : "",
       shippingFlatCents: env.shippingFlatCents,
       freeShippingThresholdCents: env.freeShippingThresholdCents,
       taxBasisPoints: env.taxBasisPoints,

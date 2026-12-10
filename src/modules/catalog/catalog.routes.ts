@@ -60,6 +60,15 @@ catalogRouter.get(
   }),
 );
 
+/** Store-wide average of approved customer reviews (About page). */
+catalogRouter.get(
+  "/store-rating",
+  asyncHandler(async (_req, res) => {
+    res.set("cache-control", "public, max-age=300");
+    res.json(await catalog.storeRating());
+  }),
+);
+
 /** Only approved reviews are ever returned. */
 catalogRouter.get(
   "/products/:slug/reviews",

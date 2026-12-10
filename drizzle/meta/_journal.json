@@ -50,6 +50,20 @@
       "when": 1792009000000,
       "tag": "0006_fix_nullable_timestamps",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "5",
+      "when": 1796860000000,
+      "tag": "0007_product_shipping_fee",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "5",
+      "when": 1796860100000,
+      "tag": "0008_paypal_payments",
+      "breakpoints": true
     }
   ]
 }

@@ -336,6 +336,7 @@ const resolveLines = async (
         imageUrl: product.imageUrl,
         quantity: item.quantity,
         unitPriceCents: variant?.unitPriceCents ?? product.unitPriceCents,
+        shippingCents: product.shippingCents,
         stockOnHand: available,
       }),
     );

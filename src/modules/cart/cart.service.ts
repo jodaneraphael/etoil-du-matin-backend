@@ -234,6 +234,7 @@ export const getCart = async (userId: string): Promise<CartView> => {
         sku: variant?.sku ?? product.slug,
         quantity: requested,
         unitPriceCents: variant?.unitPriceCents ?? product.unitPriceCents,
+        shippingCents: product.shippingCents,
         stockOnHand,
         isBackorderable,
         purchasable: !overSold,

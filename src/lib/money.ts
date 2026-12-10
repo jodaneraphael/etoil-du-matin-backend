@@ -19,6 +19,8 @@ export interface PriceLine {
   quantity: number;
   /** Unit price resolved from the database, never from the request. */
   unitPriceCents: number;
+  /** Per-unit shipping fee from the product row (0 = ships free). */
+  shippingCents?: number;
   lineTotalCents: number;
 }
 
@@ -60,10 +62,16 @@ export const priceLine = <T extends Omit<PriceLine, "lineTotalCents">>(input: T)
 export const computeTotals = (lines: PriceLine[]): OrderTotals => {
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineTotalCents, 0);
 
-  // Free shipping once the threshold is met. Applied to the subtotal alone, so
-  // it cannot be gamed by inflating quantities of a single cheap item.
-  const shippingCents =
-    subtotalCents === 0 || subtotalCents >= env.freeShippingThresholdCents ? 0 : env.shippingFlatCents;
+  // Shipping is set per product by the operator: each line contributes its
+  // product's per-unit fee times the quantity. An optional store-wide free
+  // shipping threshold (FREE_SHIPPING_THRESHOLD_CENTS > 0) waives it entirely.
+  const perItemShippingCents = lines.reduce(
+    (sum, line) => sum + (line.shippingCents ?? 0) * line.quantity,
+    0,
+  );
+  const freeByThreshold =
+    env.freeShippingThresholdCents > 0 && subtotalCents >= env.freeShippingThresholdCents;
+  const shippingCents = subtotalCents === 0 || freeByThreshold ? 0 : perItemShippingCents;
 
   // Tax on goods only, calculated in basis points with integer division and a
   // round-half-up remainder, matching how tax authorities round.

@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../../db/client.js";
-import { orderFulfillments, orderItems, orders, suppliers, users } from "../../db/schema.js";
+import { orderFulfillments, orderItems, orders, products, productVariants, suppliers, users } from "../../db/schema.js";
 import { env } from "../../env.js";
 import { AppError } from "../../lib/errors.js";
 import { randomToken, safeEqual } from "../../lib/ids.js";
@@ -98,16 +98,35 @@ export const forwardFulfillment = async (fulfillmentId: string): Promise<Forward
 
   const supplier = row.s;
   const order = row.order;
+
+  // Belt and braces: a purchase order goes out only for a paid order.
+  if (order.status !== "paid" && order.status !== "partially_refunded") {
+    return { ok: false, via: "none", error: "This order is not paid, so it was not sent to the supplier." };
+  }
   const reference = row.f.forwardedReference ?? randomToken(16);
 
   // NOTE: order lines are not attributed to individual fulfillments in the
   // schema, so a multi-supplier order sends each supplier the whole line set.
   // Splitting per supplier needs a fulfillment_id on order_items; tracked as a
   // follow-up rather than special-cased here.
-  const lines = await db
-    .select({ name: orderItems.productName, quantity: orderItems.quantity, variantId: orderItems.variantId })
+  // Only the lines this supplier sources: with several suppliers on one order,
+  // each must receive (and ship) its own items only. Matched through the
+  // product's current supplier; if nothing matches (a product was reassigned
+  // since the order), fall back to the whole order so nothing is silently lost.
+  const allLines = await db
+    .select({
+      name: orderItems.productName,
+      option: orderItems.variantLabel,
+      quantity: orderItems.quantity,
+      sku: productVariants.sku,
+      supplierId: products.supplierId,
+    })
     .from(orderItems)
+    .leftJoin(productVariants, eq(orderItems.variantId, productVariants.id))
+    .leftJoin(products, eq(orderItems.productId, products.id))
     .where(eq(orderItems.orderId, order.id));
+  const ownLines = allLines.filter((l) => l.supplierId === supplier.id);
+  const lines = ownLines.length > 0 ? ownLines : allLines;
 
   const shipTo = [
     order.shippingName,
@@ -125,7 +144,7 @@ export const forwardFulfillment = async (fulfillmentId: string): Promise<Forward
     supplierName: supplier.name,
     orderNumber: order.orderNumber,
     reference,
-    items: lines.map((l) => ({ name: l.name, sku: l.variantId, quantity: l.quantity })),
+    items: lines.map((l) => ({ name: l.name, sku: l.sku ?? null, option: l.option ?? null, quantity: l.quantity })),
     shipTo,
     callbackUrl,
     token: reference,

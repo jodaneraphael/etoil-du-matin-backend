@@ -3,11 +3,34 @@ import type { Transporter } from 'nodemailer';
 import { env } from '../env.js';
 import { logger, maskEmail } from './logger.js';
 
+/**
+ * Outgoing email.
+ *
+ * Works with any SMTP server; the store uses Gmail (smtp.gmail.com:587 with an
+ * App Password, see .env.example). Every message carries a Reply-To of the
+ * store's support inbox, so a customer's or supplier's reply lands with the
+ * shop owner rather than with a no-reply sender.
+ *
+ * Every value interpolated into HTML is escaped: shipping names, product names
+ * and tracking numbers come from customers, suppliers and operators, and must
+ * never be able to inject markup or links into an email.
+ */
+
 type MailOptions = {
   to: string;
   subject: string;
   text: string;
   html?: string;
+  replyTo?: string;
+};
+
+/** The store's public contact details, shown in every email footer. */
+export const STORE = {
+  name: 'Étoile du Matin',
+  email: env.supportEmail,
+  phone: '(240) 703-1650',
+  address: '39 N Potomac Street, Hagerstown, Maryland 21740',
+  site: 'https://etoile-dumatin.com',
 };
 
 let transporter: Transporter | null = null;
@@ -37,7 +60,14 @@ export const sendEmail = async (opts: MailOptions): Promise<boolean> => {
     return false;
   }
   try {
-    const info = await tx.sendMail({ from: env.mailFrom, to: opts.to, subject: opts.subject, text: opts.text, html: opts.html });
+    const info = await tx.sendMail({
+      from: env.mailFrom,
+      to: opts.to,
+      replyTo: opts.replyTo ?? STORE.email,
+      subject: opts.subject,
+      text: opts.text,
+      html: opts.html,
+    });
     logger.info({ to: maskEmail(opts.to), subject: opts.subject, messageId: info.messageId }, 'email sent');
     return true;
   } catch (error) {
@@ -46,82 +76,169 @@ export const sendEmail = async (opts: MailOptions): Promise<boolean> => {
   }
 };
 
+const esc = (value: string | number | null | undefined): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const money = (cents: number, currency: string) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.toUpperCase() }).format(cents / 100);
+
+const textFooter = () =>
+  `\n\n— ${STORE.name}\n${STORE.address}\n${STORE.phone} · ${STORE.email}\n${STORE.site}`;
+
+/** A simple, email-client-safe branded wrapper (tables + inline styles). */
+const layout = (heading: string, bodyHtml: string): string => `<!doctype html>
+<html><body style="margin:0;background:#f5f3ef;font-family:Arial,Helvetica,sans-serif;color:#1a2032">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f3ef;padding:24px 12px">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:14px;overflow:hidden">
+<tr><td style="background:#1a2032;padding:20px 28px;color:#f4ead6;font-size:20px;font-weight:bold;letter-spacing:.3px">★ ${esc(STORE.name)}</td></tr>
+<tr><td style="padding:28px">
+<h1 style="margin:0 0 16px;font-size:20px;color:#1a2032">${esc(heading)}</h1>
+${bodyHtml}
+</td></tr>
+<tr><td style="padding:18px 28px;background:#faf8f5;color:#6b6b73;font-size:12px;line-height:1.6">
+${esc(STORE.name)} · ${esc(STORE.address)}<br>
+${esc(STORE.phone)} · <a href="mailto:${esc(STORE.email)}" style="color:#6b6b73">${esc(STORE.email)}</a>
+</td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+
+const p = (html: string) => `<p style="margin:0 0 14px;font-size:15px;line-height:1.6">${html}</p>`;
+
 export const sendPasswordResetCode = async (to: string, code: string): Promise<boolean> => {
   const subject = 'Your password reset code';
-  const text = 'Your password reset code is: ' + code + '\n\nThis code expires in 15 minutes. If you did not request this, ignore this email.';
-  const html = '<p>Your password reset code is: <strong>' + code + '</strong></p><p>This code expires in 15 minutes. If you did not request this, ignore this email.</p>';
+  const text = `Your password reset code is: ${code}\n\nThis code expires in 15 minutes. If you did not request this, you can ignore this email.${textFooter()}`;
+  const html = layout(
+    'Reset your password',
+    p('Use this code to reset your password:') +
+      `<p style="margin:0 0 16px;font-size:30px;font-weight:bold;letter-spacing:6px">${esc(code)}</p>` +
+      p('This code expires in 15 minutes. If you did not request it, you can ignore this email.'),
+  );
   return sendEmail({ to, subject, text, html });
 };
 
-export const sendOrderConfirmation = async (to: string, orderNumber: string, totalCents: number, currency: string): Promise<boolean> => {
-  const subject = 'Order ' + orderNumber + ' confirmed';
-  const formatted = new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.toUpperCase() }).format(totalCents / 100);
-  const text = 'Your order ' + orderNumber + ' has been confirmed and is being processed.\nTotal: ' + formatted + '\n\nThank you for your order.';
-  const html = '<p>Your order <strong>' + orderNumber + '</strong> has been confirmed and is being processed.</p><p>Total: <strong>' + formatted + '</strong></p><p>Thank you for your order.</p>';
+export const sendOrderConfirmation = async (
+  to: string,
+  orderNumber: string,
+  totalCents: number,
+  currency: string,
+): Promise<boolean> => {
+  const subject = `Order ${orderNumber} confirmed`;
+  const total = money(totalCents, currency);
+  const text = `Thank you for your order!\n\nOrder: ${orderNumber}\nTotal paid: ${total}\n\nWe are preparing it now and will email you the tracking number as soon as it ships.\nQuestions? Just reply to this email.${textFooter()}`;
+  const html = layout(
+    'Thank you for your order!',
+    p(`Your order <strong>${esc(orderNumber)}</strong> is confirmed.`) +
+      p(`Total paid: <strong>${esc(total)}</strong>`) +
+      p('We are preparing it now and will email you the tracking number as soon as it ships.') +
+      p('Questions? Just reply to this email.'),
+  );
   return sendEmail({ to, subject, text, html });
 };
 
-export const sendShippingUpdate = async (to: string, orderNumber: string, trackingCarrier: string | null, trackingNumber: string): Promise<boolean> => {
+export const sendShippingUpdate = async (
+  to: string,
+  orderNumber: string,
+  trackingCarrier: string | null,
+  trackingNumber: string,
+): Promise<boolean> => {
   const carrier = trackingCarrier ?? 'Carrier';
-  const subject = 'Your order ' + orderNumber + ' has shipped';
-  const text = 'Your order ' + orderNumber + ' has shipped.\nTracking: ' + carrier + ' - ' + trackingNumber + '\n\nYou can track your delivery using the provided tracking number.';
-  const html = '<p>Your order <strong>' + orderNumber + '</strong> has shipped.</p><p>Tracking: <strong>' + carrier + ' - ' + trackingNumber + '</strong></p><p>You can track your delivery using the provided tracking number.</p>';
+  const subject = `Your order ${orderNumber} has shipped`;
+  const text = `Good news — your order ${orderNumber} is on its way.\nCarrier: ${carrier}\nTracking number: ${trackingNumber}${textFooter()}`;
+  const html = layout(
+    'Your order is on its way',
+    p(`Good news — order <strong>${esc(orderNumber)}</strong> has shipped.`) +
+      p(`Carrier: <strong>${esc(carrier)}</strong><br>Tracking number: <strong>${esc(trackingNumber)}</strong>`),
+  );
   return sendEmail({ to, subject, text, html });
 };
+
+export const sendDeliveredUpdate = async (to: string, orderNumber: string): Promise<boolean> => {
+  const subject = `Your order ${orderNumber} was delivered`;
+  const text = `Your order ${orderNumber} has been marked delivered. We hope you love it!\nIf anything is not right, reply to this email — see our return policy at ${STORE.site}/returns${textFooter()}`;
+  const html = layout(
+    'Delivered',
+    p(`Your order <strong>${esc(orderNumber)}</strong> has been marked delivered. We hope you love it!`) +
+      p(`If anything is not right, reply to this email. Our <a href="${esc(STORE.site)}/returns">return policy</a> explains the next steps.`),
+  );
+  return sendEmail({ to, subject, text, html });
+};
+
 /**
- * Purchase order sent to a supplier.
+ * Purchase order sent to a supplier — the "forward" in dropshipping.
  *
- * This is the "forward" in dropshipping: the supplier receives the order they
- * must pick, pack and ship. Before this existed, marking a fulfillment
- * `forwarded` only changed a column — nobody was actually told, so the order sat
- * in a queue the supplier never saw.
- *
- * Deliberately plain text plus a simple HTML table: a supplier's inbox is a
- * business system, and the parseable facts (order number, reference, the exact
- * lines, the ship-to) matter more than presentation. `reference` is the
- * idempotency token, so a supplier that deduplicates will not receive the same
- * order twice if a forward is retried.
+ * Written for a supplier with no API: everything they need to ship is in the
+ * email, and they report back by simply replying with the carrier and tracking
+ * number (the reply goes to the store's inbox, where the owner enters it in the
+ * admin console, which emails the customer). Suppliers that do have an API can
+ * still use the callback URL and token included at the bottom.
  */
 export interface SupplierPurchaseOrder {
   supplierName: string;
   orderNumber: string;
   reference: string;
-  items: { name: string; sku: string | null; quantity: number }[];
+  items: { name: string; sku: string | null; option: string | null; quantity: number }[];
   shipTo: string;
   callbackUrl: string;
   token: string;
 }
 
 export const sendSupplierPurchaseOrder = async (to: string, po: SupplierPurchaseOrder): Promise<boolean> => {
-  const lines = po.items.map((i) => '  - ' + i.quantity + ' x ' + i.name + (i.sku ? ' (' + i.sku + ')' : '')).join('\n');
-  const subject = 'Purchase order ' + po.orderNumber + ' (' + po.reference + ')';
+  const subject = `Purchase order ${po.orderNumber} — please ship (ref ${po.reference})`;
+  const lines = po.items
+    .map((i) => `  - ${i.quantity} x ${i.name}${i.option ? ` [${i.option}]` : ''}${i.sku ? ` (SKU ${i.sku})` : ''}`)
+    .join('\n');
   const text =
-    'Hello ' + po.supplierName + ',\n\n' +
-    'Please fulfil the following order.\n\n' +
-    'Order: ' + po.orderNumber + '\n' +
-    'Reference: ' + po.reference + '\n\n' +
-    'Items:\n' + lines + '\n\n' +
-    'Ship to:\n' + po.shipTo + '\n\n' +
-    'When it ships, report the status and tracking number to:\n' +
-    po.callbackUrl + '\n' +
-    'with the header  X-EDM-Token: ' + po.token + '\n';
+    `Hello ${po.supplierName},\n\n` +
+    `Please ship the following order directly to our customer.\n\n` +
+    `Order: ${po.orderNumber}\nReference: ${po.reference}\n\n` +
+    `Items:\n${lines}\n\n` +
+    `Ship to:\n${po.shipTo}\n\n` +
+    `Please do not include any invoice or price list in the parcel.\n\n` +
+    `WHEN IT SHIPS: reply to this email with the carrier and tracking number.\n` +
+    `If you cannot fulfil any item, reply as soon as possible so we can inform the customer.\n\n` +
+    `(Automated systems may instead POST the status to ${po.callbackUrl} with header X-EDM-Token: ${po.token})` +
+    textFooter();
 
   const rows = po.items
-    .map((i) => '<tr><td>' + i.quantity + '</td><td>' + i.name + '</td><td>' + (i.sku ?? '') + '</td></tr>')
+    .map(
+      (i) =>
+        `<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold">${esc(i.quantity)}</td>` +
+        `<td style="padding:8px;border-bottom:1px solid #eee">${esc(i.name)}${i.option ? `<br><span style="color:#6b6b73;font-size:13px">${esc(i.option)}</span>` : ''}</td>` +
+        `<td style="padding:8px;border-bottom:1px solid #eee;color:#6b6b73">${esc(i.sku ?? '')}</td></tr>`,
+    )
     .join('');
-  const html =
-    '<p>Hello <strong>' + po.supplierName + '</strong>,</p>' +
-    '<p>Please fulfil order <strong>' + po.orderNumber + '</strong> (reference ' + po.reference + ').</p>' +
-    '<table cellpadding="6" style="border-collapse:collapse"><thead><tr><th align="left">Qty</th><th align="left">Item</th><th align="left">SKU</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-    '<p><strong>Ship to:</strong><br>' + po.shipTo.replace(/\n/g, '<br>') + '</p>' +
-    '<p>Report shipping status and tracking to <code>' + po.callbackUrl + '</code> with header <code>X-EDM-Token: ' + po.token + '</code>.</p>';
+  const html = layout(
+    `Purchase order ${po.orderNumber}`,
+    p(`Hello <strong>${esc(po.supplierName)}</strong>,`) +
+      p('Please ship the following order directly to our customer.') +
+      `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 18px;font-size:14px;border-collapse:collapse">
+<thead><tr><th align="left" style="padding:8px;border-bottom:2px solid #1a2032">Qty</th><th align="left" style="padding:8px;border-bottom:2px solid #1a2032">Item</th><th align="left" style="padding:8px;border-bottom:2px solid #1a2032">SKU</th></tr></thead>
+<tbody>${rows}</tbody></table>` +
+      `<div style="margin:0 0 18px;padding:14px 16px;background:#faf8f5;border-radius:10px;font-size:14px;line-height:1.6"><strong>Ship to</strong><br>${esc(po.shipTo).replace(/\n/g, '<br>')}</div>` +
+      p('Please do not include any invoice or price list in the parcel.') +
+      `<div style="margin:0 0 18px;padding:14px 16px;border:2px solid #e8b84b;border-radius:10px;font-size:15px;line-height:1.6"><strong>When it ships:</strong> simply <strong>reply to this email</strong> with the carrier and tracking number. If you cannot fulfil an item, reply as soon as possible.</div>` +
+      `<p style="margin:0;color:#9a9aa2;font-size:12px">Order ${esc(po.orderNumber)} · Reference ${esc(po.reference)}<br>Automated systems may POST the status to ${esc(po.callbackUrl)} with header X-EDM-Token: ${esc(po.token)}</p>`,
+  );
 
   return sendEmail({ to, subject, text, html });
 };
 
-export const sendDeliveredUpdate = async (to: string, orderNumber: string): Promise<boolean> => {
-  const subject = 'Your order ' + orderNumber + ' was delivered';
-  const text = 'Your order ' + orderNumber + ' has been marked delivered. We hope you love it.';
-  const html = '<p>Your order <strong>' + orderNumber + '</strong> has been marked delivered. We hope you love it.</p>';
-  return sendEmail({ to, subject, text, html });
+/** Notify the store owner that a new paid order needs to be forwarded/shipped. */
+export const sendNewOrderAlert = async (orderNumber: string, totalCents: number, currency: string): Promise<boolean> => {
+  const subject = `New paid order ${orderNumber}`;
+  const total = money(totalCents, currency);
+  const text = `A new order was paid: ${orderNumber} (${total}).\nOpen Admin → Orders to forward it to the supplier or ship it.${textFooter()}`;
+  const html = layout(
+    'New paid order',
+    p(`Order <strong>${esc(orderNumber)}</strong> was just paid (${esc(total)}).`) +
+      p('Open <strong>Admin → Orders</strong> to forward it to the supplier, or ship it yourself if it is one of your own products.'),
+  );
+  return sendEmail({ to: STORE.email, subject, text, html, replyTo: STORE.email });
 };

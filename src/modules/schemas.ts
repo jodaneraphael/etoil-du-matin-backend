@@ -392,6 +392,8 @@ const productBaseSchema = z
     // column alone, `null` clears it. Without this an operator can set a
     // compare-at price but can never take the discount back off.
     compareAtCents: nullableCents.optional(),
+    // Per-item shipping fee the operator charges for this product; 0 = free.
+    shippingCents: z.coerce.number().int().min(0).max(1_000_000).optional(),
     imageUrl: z.string().trim().url("Enter a valid image URL.").max(2048),
     gallery: z.array(z.string().trim().url().max(2048)).max(12).default([]),
     category: z.enum(PRODUCT_CATEGORIES),

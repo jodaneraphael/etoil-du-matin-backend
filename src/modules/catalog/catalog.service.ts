@@ -628,3 +628,20 @@ export const moderateReview = async (
     moderatedAt: row.moderatedAt?.toISOString() ?? null,
   };
 };
+
+
+/**
+ * The store-wide rating shown on the About page: the average of every
+ * approved customer review, across all products. Pending or rejected reviews
+ * never count. `averageRating` is null until the first review is approved,
+ * so the storefront can show "No reviews yet" rather than a made-up score.
+ */
+export const storeRating = async (): Promise<{ averageRating: number | null; reviewCount: number }> => {
+  const [row] = await db
+    .select({ average: avg(reviews.rating), total: count() })
+    .from(reviews)
+    .where(eq(reviews.isApproved, true));
+  const total = Number(row?.total ?? 0);
+  const average = row?.average == null ? null : Math.round(Number(row.average) * 10) / 10;
+  return { averageRating: total > 0 ? average : null, reviewCount: total };
+};
