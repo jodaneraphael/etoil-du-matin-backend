@@ -130,18 +130,19 @@ export const loginSchema = z
   })
   .strict();
 
-export const changePasswordSchema = z
-  .object({
-    currentPassword: z.string().min(1, "Enter your current password.").max(128),
-    newPassword: passwordSchema,
-  })
-  .strict();
-
 /** 6-digit reset code, matching the strict-digit generator in `auth.service.ts`. */
 export const resetCodeSchema = z
   .string()
   .length(6, "The code is 6 digits long.")
   .regex(/^\d{6}$/, "The code is 6 digits long.");
+
+/** Signed-in password change: the code emailed to the account + the new password. */
+export const changePasswordSchema = z
+  .object({
+    code: resetCodeSchema,
+    newPassword: passwordSchema,
+  })
+  .strict();
 
 /**
  * Forgot-password accepts just an email. It must not reveal whether the address

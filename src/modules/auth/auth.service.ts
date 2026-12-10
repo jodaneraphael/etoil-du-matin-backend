@@ -263,13 +263,16 @@ export const updateProfile = async (userId: string, input: UpdateProfileInput): 
  * Every existing session is revoked afterwards. If the change was prompted by a
  * compromise, leaving earlier sessions alive would leave the attacker in.
  */
+/**
+ * Change the password of a signed-in account.
+ *
+ * Requires the 6-digit code emailed by `requestPasswordChangeCode`, so a
+ * session left open on someone else's device is not enough to take over the
+ * account: the change also needs access to the account's inbox.
+ */
 export const changePassword = async (userId: string, input: ChangePasswordInput): Promise<void> => {
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user) throw notFound("Account not found.");
-
-  if (!(await verifyPassword(input.currentPassword, user.passwordHash))) {
-    throw new AppError(401, "invalid_credentials", "Your current password is incorrect.");
-  }
 
   // Refusing to "change" to the same password is not pedantry: if the change was
   // prompted by a suspected leak, silently keeping the old credential in place
@@ -278,18 +281,31 @@ export const changePassword = async (userId: string, input: ChangePasswordInput)
     throw new AppError(422, "password_unchanged", "Choose a password you have not used before.");
   }
 
-  await db
-    .update(users)
-    .set({
-      passwordHash: await hashPassword(input.newPassword),
-      passwordChangedAt: new Date(),
-      failedLoginAttempts: 0,
-      lockedUntil: null,
-    })
-    .where(eq(users.id, userId));
+  const codeRow = await consumeCode(user.id, input.code);
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(users)
+      .set({
+        passwordHash: await hashPassword(input.newPassword),
+        passwordChangedAt: new Date(),
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      })
+      .where(eq(users.id, userId));
+    await tx.update(passwordResets).set({ usedAt: new Date() }).where(eq(passwordResets.id, codeRow.id));
+  });
 
   await revokeAllForUser(userId, "password_changed");
-  logger.info({ userId }, "password changed; all sessions revoked");
+  logger.info({ userId }, "password changed with emailed code; all sessions revoked");
+};
+
+/** Email a 6-digit code to the signed-in user, for `changePassword`. */
+export const requestPasswordChangeCode = async (userId: string): Promise<{ sent: boolean; devCode?: string }> => {
+  const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  if (!user) throw notFound("Account not found.");
+  const { code, sent } = await issueCode(user, "change");
+  return { sent, ...(env.isProduction ? {} : { devCode: code }) };
 };
 
 // â”€â”€ Password reset â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -340,18 +356,8 @@ export const requestPasswordReset = async (input: ForgotPasswordInput): Promise<
     return {};
   }
 
-  const code = newResetCode();
-  const id = newId();
-  await db.insert(passwordResets).values({
-    id,
-    userId: user.id,
-    codeHash: sha256(code),
-    expiresAt: new Date(Date.now() + RESET_CODE_TTL_MS),
-  });
-
+  const { code } = await issueCode(user, "reset");
   const devCode = env.isProduction ? undefined : code;
-  await sendPasswordResetCode(user.email, code);
-  logger.warn({ userId: user.id, email: maskEmail(user.email), resetId: id, devCode, ttlSeconds: RESET_CODE_TTL_SECONDS }, "password reset code issued (email attempted)");
 
   // Sessions are deliberately NOT revoked here. Starting a reset is
   // unauthenticated — anyone who knows the address can trigger it — so revoking
@@ -500,16 +506,43 @@ export const setDefaultAddress = async (userId: string, addressId: string): Prom
 
 const RESET_GONE = new AppError(422, 'invalid_reset_code', 'That code is invalid or has expired. Request a new one.');
 
-export const resetPassword = async (input: ResetPasswordInput): Promise<void> => {
-  const user = await findByEmail(input.email);
-  if (!user) throw RESET_GONE;
+/**
+ * Create a single-use code for `user` and email it. Only the SHA-256 hash is
+ * stored. Issuing a new code supersedes nothing explicitly: verification always
+ * uses the newest unused, unexpired code.
+ */
+const issueCode = async (
+  user: User,
+  purpose: "reset" | "change",
+): Promise<{ code: string; sent: boolean }> => {
+  const code = newResetCode();
+  const id = newId();
+  await db.insert(passwordResets).values({
+    id,
+    userId: user.id,
+    codeHash: sha256(code),
+    expiresAt: new Date(Date.now() + RESET_CODE_TTL_MS),
+  });
+  const sent = await sendPasswordResetCode(user.email, code, purpose);
+  logger.info(
+    { userId: user.id, email: maskEmail(user.email), resetId: id, purpose, sent, ttlSeconds: RESET_CODE_TTL_SECONDS },
+    "password code issued",
+  );
+  return { code, sent };
+};
 
+/**
+ * Check `code` against the user's newest live code. Wrong guesses are counted
+ * and the code is burned after RESET_CODE_MAX_ATTEMPTS. Returns the row so the
+ * caller can mark it used in the same transaction as the password write.
+ */
+const consumeCode = async (userId: string, code: string) => {
   const [row] = await db
     .select()
     .from(passwordResets)
     .where(
       and(
-        eq(passwordResets.userId, user.id),
+        eq(passwordResets.userId, userId),
         isNull(passwordResets.usedAt),
         gt(passwordResets.expiresAt, new Date()),
       ),
@@ -519,7 +552,7 @@ export const resetPassword = async (input: ResetPasswordInput): Promise<void> =>
 
   if (!row) throw RESET_GONE;
 
-  if (!safeEqual(sha256(input.code), row.codeHash)) {
+  if (!safeEqual(sha256(code), row.codeHash)) {
     const [bumped] = await db
       .update(passwordResets)
       .set({ attempts: sql`${passwordResets.attempts} + 1` })
@@ -528,6 +561,14 @@ export const resetPassword = async (input: ResetPasswordInput): Promise<void> =>
     if (!(bumped?.affectedRows > 0)) throw tooManyRequests('Too many incorrect codes. Request a new one.');
     throw RESET_GONE;
   }
+  return row;
+};
+
+export const resetPassword = async (input: ResetPasswordInput): Promise<void> => {
+  const user = await findByEmail(input.email);
+  if (!user) throw RESET_GONE;
+
+  const row = await consumeCode(user.id, input.code);
 
   await db.transaction(async (tx) => {
     await tx

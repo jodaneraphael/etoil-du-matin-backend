@@ -111,14 +111,37 @@ ${esc(STORE.phone)} · <a href="mailto:${esc(STORE.email)}" style="color:#6b6b73
 
 const p = (html: string) => `<p style="margin:0 0 14px;font-size:15px;line-height:1.6">${html}</p>`;
 
-export const sendPasswordResetCode = async (to: string, code: string): Promise<boolean> => {
-  const subject = 'Your password reset code';
-  const text = `Your password reset code is: ${code}\n\nThis code expires in 15 minutes. If you did not request this, you can ignore this email.${textFooter()}`;
+/**
+ * Password code email.
+ *
+ * "reset" (forgot password) also carries a one-click link that opens the reset
+ * form with the email and code filled in. They travel in the URL *fragment*
+ * (after #), which browsers never send to a server, so the code does not end
+ * up in web server or proxy logs. "change" (signed in) is code-only: the
+ * customer is already on the account page typing it in.
+ */
+export const sendPasswordResetCode = async (
+  to: string,
+  code: string,
+  purpose: 'reset' | 'change' = 'reset',
+): Promise<boolean> => {
+  const isReset = purpose === 'reset';
+  const link = `${STORE.site}/auth?mode=reset#email=${encodeURIComponent(to)}&code=${code}`;
+  const subject = isReset ? 'Reset your password' : 'Your password change code';
+  const text =
+    (isReset
+      ? `Reset your password with this link:\n${link}\n\nOr enter this code on the reset page: ${code}`
+      : `Your code to change your password is: ${code}`) +
+    `\n\nIt expires in 15 minutes and can be used once. If you did not request this, you can ignore this email — your password stays the same.${textFooter()}`;
   const html = layout(
-    'Reset your password',
-    p('Use this code to reset your password:') +
+    isReset ? 'Reset your password' : 'Confirm your password change',
+    (isReset
+      ? p('Click the button to choose a new password:') +
+        `<p style="margin:0 0 20px"><a href="${esc(link)}" style="display:inline-block;background:#1a2032;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:999px">Reset my password</a></p>` +
+        p('Or enter this code on the reset page:')
+      : p('Enter this code to confirm your password change:')) +
       `<p style="margin:0 0 16px;font-size:30px;font-weight:bold;letter-spacing:6px">${esc(code)}</p>` +
-      p('This code expires in 15 minutes. If you did not request it, you can ignore this email.'),
+      p('It expires in 15 minutes and can be used once. If you did not request this, you can ignore this email — your password stays the same.'),
   );
   return sendEmail({ to, subject, text, html });
 };

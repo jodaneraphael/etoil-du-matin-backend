@@ -81,19 +81,14 @@ adminRouter.patch(
   }),
 );
 
-/**
- * Retire a product.
- *
- * This is a soft delete (see admin.service.ts): the row keeps its order history
- * and its FK relationships, it simply stops being served by the storefront.
- */
+/** Permanently delete a product (order history keeps its own snapshot). */
 adminRouter.delete(
   "/products/:id",
   writeLimiter,
   validateRequest({ params: productAdminParamsSchema }),
   asyncHandler(async (req, res) => {
     const { id } = params(req, productAdminParamsSchema);
-    res.json({ product: await admin.archiveProduct(id) });
+    res.json(await admin.deleteProduct(id));
   }),
 );
 
@@ -127,14 +122,14 @@ adminRouter.patch(
   }),
 );
 
-/** Retire a supplier. A hard delete is refused by the fulfillment FK. */
+/** Permanently delete a supplier; its open fulfillments become unassigned. */
 adminRouter.delete(
   "/suppliers/:id",
   writeLimiter,
   validateRequest({ params: supplierParamsSchema }),
   asyncHandler(async (req, res) => {
     const { id } = params(req, supplierParamsSchema);
-    res.json({ supplier: await admin.archiveSupplier(id) });
+    res.json(await admin.deleteSupplier(id));
   }),
 );
 

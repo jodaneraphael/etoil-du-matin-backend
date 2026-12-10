@@ -130,6 +130,18 @@ authRouter.patch(
  * does not hand back a new token pair — the client is expected to sign in
  * again with the new credential.
  */
+/** Signed-in password change, step 1: email a 6-digit code to the account. */
+authRouter.post(
+  "/change-password/code",
+  requireAuth,
+  authLimiter,
+  asyncHandler(async (req, res) => {
+    const { userId } = requireAuthContext(req);
+    res.json(await auth.requestPasswordChangeCode(userId));
+  }),
+);
+
+/** Step 2: code + new password. */
 authRouter.post(
   "/change-password",
   requireAuth,

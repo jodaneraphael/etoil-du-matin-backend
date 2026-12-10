@@ -450,9 +450,19 @@ export const updateProduct = async (id: string, patch: ProductUpdateInput): Prom
 };
 
 /** Retire a product: hidden from the storefront, history preserved. */
-export const archiveProduct = async (id: string): Promise<AdminProductDetail> => {
-  await db.update(products).set({ isActive: false }).where(eq(products.id, id));
-  return getAdminProduct(id);
+/**
+ * Permanently delete a product.
+ *
+ * Safe for order history: `order_items` keep their own snapshot (name, slug,
+ * image, price) and only their `product_id` link is set to NULL by the FK.
+ * Variants, reviews, wishlist and cart rows for it cascade away. To hide a
+ * product without deleting it, set `isActive: false` through an update.
+ */
+export const deleteProduct = async (id: string): Promise<{ id: string; deleted: true }> => {
+  const [existing] = await db.select({ id: products.id }).from(products).where(eq(products.id, id)).limit(1);
+  if (!existing) throw notFound("Product not found.");
+  await db.delete(products).where(eq(products.id, id));
+  return { id, deleted: true };
 };
 
 /**
@@ -612,13 +622,22 @@ export const updateSupplier = async (id: string, patch: SupplierUpdateInput): Pr
  * the exact case an operator needs to see. Deactivating keeps them visible in
  * the console but stops them being assigned new work.
  */
-export const archiveSupplier = async (id: string): Promise<AdminSupplierView> => {
+/**
+ * Permanently delete a supplier.
+ *
+ * Its products stay, unsourced (`products.supplier_id` is SET NULL by the FK).
+ * Order fulfillments point at suppliers with a RESTRICT FK, so they are
+ * detached first: open ones then show as "needs supplier" in the dropshipping
+ * queue for reassignment, and finished ones keep their status and tracking.
+ */
+export const deleteSupplier = async (id: string): Promise<{ id: string; deleted: true }> => {
   const [existing] = await db.select({ id: suppliers.id }).from(suppliers).where(eq(suppliers.id, id)).limit(1);
   if (!existing) throw notFound("Supplier not found.");
-  await db.update(suppliers).set({ isActive: false }).where(eq(suppliers.id, id));
-  const [row] = await db.select().from(suppliers).where(eq(suppliers.id, id)).limit(1);
-  const [countRow] = await db.select({ count: count() }).from(products).where(eq(products.supplierId, id));
-  return toSupplierView(row!, n(countRow?.count));
+  await db.transaction(async (tx) => {
+    await tx.update(orderFulfillments).set({ supplierId: null }).where(eq(orderFulfillments.supplierId, id));
+    await tx.delete(suppliers).where(eq(suppliers.id, id));
+  });
+  return { id, deleted: true };
 };
 
 // ── Customers ──────────────────────────────────────────────────────────────
